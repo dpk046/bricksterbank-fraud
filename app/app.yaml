@@ -1,0 +1,8 @@
+command: ["streamlit", "run", "app.py"]
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse
+  - name: LAKEHOUSE_CATALOG
+    value: bricksterbank_lakehouse
+  - name: LAKEBASE_CATALOG
+    value: bricksterbank_lakebase
