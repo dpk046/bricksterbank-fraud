@@ -16,7 +16,7 @@ FEATURE_KEYS = (
     "amount", "entry_mode", "merchant_country", "event_ts",
     "home_country", "card_status", "avg_spend_30d", "risk_tier",
     "txn_count_10m", "countries_1h", "burst_count_60s",
-    "last_country", "last_tap_ts", "features_updated_at",
+    "last_country", "last_tap_ts", "features_updated_at", "features_as_of",
 )
 
 
@@ -120,14 +120,22 @@ def score_one(features: dict) -> dict:
         if feature_age_seconds > 300:
             reasons.append("stale_features")
 
-    velocity = max(_number(values["burst_count_60s"]),
-                   _number(values["txn_count_10m"]))
+    txn_count_10m = _number(values["txn_count_10m"])
+    countries_1h = _number(values["countries_1h"])
+    as_of = _timestamp(values["features_as_of"])
+    if event_ts is not None and as_of is not None:
+        window_age_seconds = (event_ts - as_of).total_seconds()
+        if window_age_seconds >= 600:
+            txn_count_10m = 0.0
+        if window_age_seconds >= 3600:
+            countries_1h = 0.0
+    velocity = max(_number(values["burst_count_60s"]), txn_count_10m)
     if velocity >= 5:
         add_points(40, "velocity_at_least_5")
     elif velocity >= 3:
         add_points(20, "velocity_at_least_3")
 
-    if _number(values["countries_1h"]) >= 3:
+    if countries_1h >= 3:
         add_points(30, "multiple_countries_1h")
 
     merchant_country = _text(values["merchant_country"])
