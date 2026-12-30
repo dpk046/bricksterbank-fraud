@@ -82,38 +82,42 @@ def score_one(features: dict) -> dict:
     reasons = []
     score = 0.0
     hard_decline = False
+    no_feature_points = False
 
     def add_points(points, reason):
         nonlocal score
-        if points:
-            score += points
-            reasons.append(reason)
+        if no_feature_points or not points:
+            return
+        score += points
+        reasons.append(reason)
 
     def decline(reason):
         nonlocal hard_decline
         hard_decline = True
         reasons.append(reason)
 
-    has_input = any(
-        value is not None and not (isinstance(value, str) and not value.strip())
-        for value in values.values()
-    )
     profile_fields = ("card_status", "home_country", "avg_spend_30d", "risk_tier")
-    has_profile = any(values[field] is not None for field in profile_fields)
+    has_profile = any(
+        values[field] is not None
+        and not (isinstance(values[field], str) and not values[field].strip())
+        for field in profile_fields
+    )
     card_status = _text(values["card_status"])
 
-    if has_input and not has_profile:
+    if not has_profile:
         decline("unknown_card")
     elif card_status is not None and card_status.casefold() != "active":
         decline("inactive_card")
 
-    if not has_input:
+    if has_profile and values["features_updated_at"] is None:
         reasons.append("no_features")
+        no_feature_points = True
 
+    event_ts = _timestamp(values["event_ts"])
     updated_at = _timestamp(values["features_updated_at"])
-    if updated_at is not None:
-        age_seconds = (datetime.now(timezone.utc) - updated_at).total_seconds()
-        if age_seconds > 300:
+    if event_ts is not None and updated_at is not None:
+        feature_age_seconds = (event_ts - updated_at).total_seconds()
+        if feature_age_seconds > 300:
             reasons.append("stale_features")
 
     velocity = max(_number(values["burst_count_60s"]),
@@ -128,9 +132,11 @@ def score_one(features: dict) -> dict:
 
     merchant_country = _text(values["merchant_country"])
     previous_country = _text(values["last_country"])
-    event_ts = _timestamp(values["event_ts"])
     last_tap_ts = _timestamp(values["last_tap_ts"])
-    if (merchant_country in COUNTRY_CENTROIDS
+    entry_mode = (_text(values["entry_mode"]) or "").casefold()
+    card_present_entry = entry_mode in ("chip", "contactless", "magstripe")
+    if (card_present_entry
+            and merchant_country in COUNTRY_CENTROIDS
             and previous_country in COUNTRY_CENTROIDS
             and merchant_country != previous_country
             and event_ts is not None and last_tap_ts is not None):
@@ -139,7 +145,6 @@ def score_one(features: dict) -> dict:
             speed_kmh = _distance_km(merchant_country, previous_country) * 3600 / elapsed_seconds
             if speed_kmh > 900:
                 add_points(40, "impossible_travel")
-                decline("impossible_travel_hard_decline")
 
     average_spend = _number(values["avg_spend_30d"])
     if average_spend > 0:
@@ -149,7 +154,6 @@ def score_one(features: dict) -> dict:
         elif ratio > 5:
             add_points(25, "amount_over_5x_average")
 
-    entry_mode = (_text(values["entry_mode"]) or "").casefold()
     if entry_mode in ("magstripe", "manual"):
         add_points(15, "risky_entry_mode")
 
