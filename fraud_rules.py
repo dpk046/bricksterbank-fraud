@@ -82,11 +82,10 @@ def score_one(features: dict) -> dict:
     reasons = []
     score = 0.0
     hard_decline = False
-    no_feature_points = False
 
     def add_points(points, reason):
         nonlocal score
-        if no_feature_points or not points:
+        if not points:
             return
         score += points
         reasons.append(reason)
@@ -109,9 +108,10 @@ def score_one(features: dict) -> dict:
     elif card_status is not None and card_status.casefold() != "active":
         decline("inactive_card")
 
+    # A missing card_features row adds a reason but does not suppress scoring.
+    # Missing numeric stream features remain zero; inline counter fields still apply.
     if has_profile and values["features_updated_at"] is None:
         reasons.append("no_features")
-        no_feature_points = True
 
     event_ts = _timestamp(values["event_ts"])
     updated_at = _timestamp(values["features_updated_at"])
