@@ -23,7 +23,7 @@ from psycopg.types.json import Json
 
 ENDPOINT = "projects/bricksterbank-fraud/branches/production/endpoints/primary"
 DBNAME = "databricks_postgres"
-MODEL_NAME = "workspace.fraud.fraud_rules"
+MODEL_NAME = "bricksterbank_lakehouse.fraud.fraud_rules"
 CARD_PRESENT_MODES = {"chip", "contactless", "magstripe"}
 TIMESTAMP_FEATURE_KEYS = ("event_ts", "last_tap_ts", "features_updated_at", "features_as_of")
 
@@ -65,7 +65,7 @@ def connect(workspace_client, statement_timeout_ms=100, max_size=5):
 
 
 def load_champion():
-    """Load workspace.fraud.fraud_rules@champion once; returns (model, version)."""
+    """Load bricksterbank_lakehouse.fraud.fraud_rules@champion once; returns (model, version)."""
     import mlflow.pyfunc
     from mlflow import MlflowClient
     version = str(MlflowClient().get_model_version_by_alias(MODEL_NAME, "champion").version)
@@ -211,7 +211,7 @@ class HotPath:
 # Publishing to the stream (the switch's role after it has answered)
 # ---------------------------------------------------------------------------
 
-LANDING_DIR = "/Volumes/workspace/landing/auth_events"
+LANDING_DIR = "/Volumes/bricksterbank_lakehouse/landing/auth_events"
 VALUE_FIELDS = ("txn_id", "card_token", "merchant_id", "amount", "currency",
                 "entry_mode", "merchant_country", "event_ts", "auth_decision")
 
@@ -261,15 +261,15 @@ def reset_live(pool, spark, dbutils, card_tokens, txn_prefix="txn-live-"):
         conn.execute("DELETE FROM auth_decisions WHERE txn_id LIKE %s", (like,))
         for card_token in card_tokens:
             conn.execute("DELETE FROM card_counters WHERE card_token = %s", (card_token,))
-    for table in ("workspace.fraud.card_events",
-                  "workspace.fraud.transaction_scores",
-                  "workspace.fraud.review_flags"):
+    for table in ("bricksterbank_lakehouse.fraud.card_events",
+                  "bricksterbank_lakehouse.fraud.transaction_scores",
+                  "bricksterbank_lakehouse.fraud.review_flags"):
         spark.sql(f"DELETE FROM {table} WHERE txn_id LIKE '{like}'")
     # If 02_medallion_job ran in between, live events also reached the record: remove them
     # there too, so the medallion's exact reconciliation stays intact.
-    for table, column in (("workspace.bronze.auth_events", "value.txn_id"),
-                          ("workspace.silver.transactions", "txn_id"),
-                          ("workspace.silver.transactions_quarantine", "txn_id")):
+    for table, column in (("bricksterbank_lakehouse.bronze.auth_events", "value.txn_id"),
+                          ("bricksterbank_lakehouse.silver.transactions", "txn_id"),
+                          ("bricksterbank_lakehouse.silver.transactions_quarantine", "txn_id")):
         if spark.catalog.tableExists(table):
             spark.sql(f"DELETE FROM {table} WHERE {column} LIKE '{like}'")
     removed = 0
@@ -284,7 +284,7 @@ def reset_live(pool, spark, dbutils, card_tokens, txn_prefix="txn-live-"):
 # Feature snapshot: lets a rehearsal start from the same card state every time
 # ---------------------------------------------------------------------------
 
-SNAPSHOT_TABLE = "workspace.ops.demo_feature_snapshot"
+SNAPSHOT_TABLE = "bricksterbank_lakehouse.ops.demo_feature_snapshot"
 FEATURE_COLUMNS = ("card_token", "txn_count_10m", "spend_10m", "txn_count_1h", "spend_1h",
                    "spend_24h", "countries_1h", "merchants_1h", "last_event_ts", "last_country",
                    "card_risk_score", "features_updated_at")
