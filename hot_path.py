@@ -1,7 +1,6 @@
-"""Synchronous authorisation hot path for BricksterBank (shared by 06_demo and 07_benchmarks).
+"""Synchronous authorisation hot path for BricksterBank (used by 05_demo and 06_tests_and_metrics).
 
-Same logic as 04_authorise_demo, packaged as a module so the demo and the benchmarks call
-one implementation:
+One implementation of authorise(), so the demo and the tests call the same code:
 
 * one Lakebase round trip: authorise_lookup() returns a stored decision for a retried txn_id,
   or registers the tap (register_tap) and reads profile + stream features
@@ -10,7 +9,7 @@ one implementation:
 * any DB error, statement timeout (100 ms) or pool wait over 100 ms -> stand-in decision
 
 The Lakebase tables and the register_tap / authorise_lookup functions are created by
-04_authorise_demo; this module only uses them.
+01_setup; this module only uses them.
 """
 
 import time
@@ -94,7 +93,7 @@ class HotPath:
     def _score(self, features):
         # The champion's PythonModel is called directly: the DataFrame signature layer turns
         # None into NaN, and NaN counts as a present profile field, which would stop
-        # unknown_card from firing (same reasoning as 04_authorise_demo).
+        # unknown_card from firing (None must stay None).
         naive = {**features,
                  **{key: _naive_utc(features.get(key)) for key in TIMESTAMP_FEATURE_KEYS}}
         prediction = self.champion._model_impl.python_model.predict(None, naive)
@@ -207,124 +206,6 @@ class HotPath:
             }
 
 
-# ---------------------------------------------------------------------------
-# Publishing to the stream (the switch's role after it has answered)
-# ---------------------------------------------------------------------------
-
-LANDING_DIR = "/Volumes/bricksterbank_lakehouse/landing/auth_events"
-VALUE_FIELDS = ("txn_id", "card_token", "merchant_id", "amount", "currency",
-                "entry_mode", "merchant_country", "event_ts", "auth_decision")
-
-
 def switch_outcome(decision):
     """What the switch reports on the stream: an unverified step-up does not complete."""
     return "approved" if decision == "approve" else "declined"
-
-
-def publish_events(spark, dbutils, events, first_offset=9_000_000_001):
-    """Write events as ONE landing file with exactly the generator's Kafka envelope.
-
-    events: list of dicts with the request fields plus 'auth_decision'
-    ('approved' / 'declined'). No extra fields, or 02 / 03 would put them in
-    _rescued_data and quarantine the row.
-    """
-    from datetime import timedelta
-    from pyspark.sql import functions as F
-
-    payload = []
-    for index, event in enumerate(events):
-        value = {field: event[field] for field in VALUE_FIELDS}
-        payload.append({
-            "key": event["card_token"],
-            "topic": "auth_events",
-            "partition": abs(hash(event["card_token"])) % 6,
-            "offset": first_offset + index,
-            "kafka_ts": event["event_ts"] + timedelta(seconds=1),
-            "value": value,
-        })
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    final_path = f"{LANDING_DIR}/live_{stamp}.json"
-    tmp_dir = f"{LANDING_DIR}/_tmp_live_{stamp}"
-    lines = spark.createDataFrame(payload).select(
-        F.to_json(F.struct("key", "topic", "partition", "offset", "kafka_ts", "value")).alias("line"))
-    lines.coalesce(1).write.mode("overwrite").text(tmp_dir)
-    part = [p.path for p in dbutils.fs.ls(tmp_dir) if p.name.startswith("part-")][0]
-    dbutils.fs.mv(part, final_path)
-    dbutils.fs.rm(tmp_dir, True)
-    return final_path, len(payload)
-
-
-def reset_live(pool, spark, dbutils, card_tokens, txn_prefix="txn-live-"):
-    """Remove every trace of a live run: Lakebase rows, Delta rows and live_ landing files."""
-    like = f"{txn_prefix}%"
-    with pool.connection() as conn:
-        conn.execute("DELETE FROM auth_decisions WHERE txn_id LIKE %s", (like,))
-        for card_token in card_tokens:
-            conn.execute("DELETE FROM card_counters WHERE card_token = %s", (card_token,))
-    for table in ("bricksterbank_lakehouse.fraud.card_events",
-                  "bricksterbank_lakehouse.fraud.transaction_scores",
-                  "bricksterbank_lakehouse.fraud.review_flags"):
-        spark.sql(f"DELETE FROM {table} WHERE txn_id LIKE '{like}'")
-    # If 02_medallion_job ran in between, live events also reached the record: remove them
-    # there too, so the medallion's exact reconciliation stays intact.
-    for table, column in (("bricksterbank_lakehouse.bronze.auth_events", "value.txn_id"),
-                          ("bricksterbank_lakehouse.silver.transactions", "txn_id"),
-                          ("bricksterbank_lakehouse.silver.transactions_quarantine", "txn_id")):
-        if spark.catalog.tableExists(table):
-            spark.sql(f"DELETE FROM {table} WHERE {column} LIKE '{like}'")
-    removed = 0
-    for file_info in dbutils.fs.ls(LANDING_DIR):
-        if file_info.name.startswith("live_") and file_info.name.endswith(".json"):
-            dbutils.fs.rm(file_info.path)
-            removed += 1
-    return removed
-
-
-# ---------------------------------------------------------------------------
-# Feature snapshot: lets a rehearsal start from the same card state every time
-# ---------------------------------------------------------------------------
-
-SNAPSHOT_TABLE = "bricksterbank_lakehouse.ops.demo_feature_snapshot"
-FEATURE_COLUMNS = ("card_token", "txn_count_10m", "spend_10m", "txn_count_1h", "spend_1h",
-                   "spend_24h", "countries_1h", "merchants_1h", "last_event_ts", "last_country",
-                   "card_risk_score", "features_updated_at")
-
-
-def snapshot_features(pool, spark, card_tokens):
-    """Save the demo cards' card_features rows once (first run only), as the clean baseline."""
-    import json
-    spark.sql(f"CREATE TABLE IF NOT EXISTS {SNAPSHOT_TABLE} (card_token STRING, row_json STRING)")
-    have = {r["card_token"] for r in spark.table(SNAPSHOT_TABLE).select("card_token").collect()}
-    missing = [c for c in card_tokens if c not in have]
-    if not missing:
-        return 0
-    with pool.connection() as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(f"SELECT {', '.join(FEATURE_COLUMNS)} FROM card_features "
-                        "WHERE card_token = ANY(%s)", (missing,))
-            rows = cur.fetchall()
-    data = [(r["card_token"], json.dumps({k: (v.isoformat() if isinstance(v, datetime) else v)
-                                          for k, v in r.items()})) for r in rows]
-    if data:
-        spark.createDataFrame(data, "card_token string, row_json string") \
-             .write.mode("append").saveAsTable(SNAPSHOT_TABLE)
-    return len(data)
-
-
-def restore_features(pool, spark, card_tokens):
-    """Put the demo cards' card_features back to the saved baseline."""
-    import json
-    rows = [json.loads(r["row_json"]) for r in
-            spark.table(SNAPSHOT_TABLE).where(
-                spark.table(SNAPSHOT_TABLE).card_token.isin(list(card_tokens))).collect()]
-    if not rows:
-        return 0
-    cols = list(FEATURE_COLUMNS)
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != "card_token")
-    sql = (f"INSERT INTO card_features ({', '.join(cols)}) "
-           f"VALUES ({', '.join(['%s'] * len(cols))}) "
-           f"ON CONFLICT (card_token) DO UPDATE SET {updates}")
-    with pool.connection() as conn:
-        with conn.cursor() as cur:
-            cur.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
-    return len(rows)
