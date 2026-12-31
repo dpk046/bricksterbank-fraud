@@ -5,4 +5,4 @@ env:
   - name: LAKEHOUSE_CATALOG
     value: bricksterbank_lakehouse
   - name: LAKEBASE_CATALOG
-    value: bricksterbank_lakebase
+    value: bricksterbank
