@@ -158,7 +158,7 @@ def score_one(features: dict) -> dict:
     if average_spend > 0:
         ratio = _number(values["amount"]) / average_spend
         if ratio > 10:
-            add_points(35, "amount_over_10x_average")
+            add_points(40, "amount_over_10x_average")
         elif ratio > 5:
             add_points(25, "amount_over_5x_average")
 
