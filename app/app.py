@@ -58,7 +58,7 @@ if button.button("Refresh", type="primary"):
     query.clear()          # drop cached results; every section re-reads now
     st.rerun()
 st.caption(f"Read-only. Delta: `{LAKEHOUSE}` · Lakebase: `{LAKEBASE}` (via Unity Catalog) · "
-           f"Live decisions update every 5 s; press Refresh for everything · loaded {pd.Timestamp.now(tz="UTC"):%H:%M:%S} UTC")
+           f"Live decisions update every 5 s; press Refresh for everything · loaded {pd.Timestamp.now(tz='UTC'):%H:%M:%S} UTC")
 if not WAREHOUSE_ID:
     st.error("DATABRICKS_WAREHOUSE_ID is not set: add a SQL warehouse resource named 'sql-warehouse' to the app.")
     st.stop()
@@ -86,7 +86,7 @@ with overview:
 
 @st.fragment(run_every=5)
 def live_decisions():
-    st.caption(f"as of {pd.Timestamp.now(tz="UTC"):%H:%M:%S} UTC")
+    st.caption(f"as of {pd.Timestamp.now(tz='UTC'):%H:%M:%S} UTC")
     show("Latest decisions: at the swipe (Lakebase) next to the stream's re-score (Delta)", f"""
         SELECT a.txn_id, a.decided_at, a.decision AS at_swipe, a.score AS swipe_score,
                array_join(a.reasons, ', ') AS swipe_reasons,
