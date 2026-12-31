@@ -1,6 +1,6 @@
 # BricksterBank: fraud decided before the card is authorised
 
-BricksterBank scores card transactions at T+24h and loses about $40M a year to fraud it finds a day late. This build decides at the swipe, **before the authorisation goes back**: one Lakebase round trip plus an in-process rules model, **12.9 ms at p50**. A Spark stream keeps the card features that decision reads up to date, and a medallion keeps the bank's record.
+BricksterBank scores card transactions at T+24h and loses about $40M a year to fraud it finds a day late. This build decides at the swipe, **before the authorisation goes back**, in **12.9 ms at p50**: one Lakebase call counts the tap and reads the card's features, the rules model scores in-process, and a second call records the decision. A Spark stream keeps the card features that decision reads up to date, and a medallion keeps the bank's record.
 
 Built on Databricks Free Edition with Python and SQL only. The card network's switch is simulated; everything from `authorise()` onward is the real build.
 
@@ -11,7 +11,7 @@ Built on Databricks Free Edition with Python and SQL only. The card network's sw
 | Measure | Result | How it was measured |
 |---|---|---|
 | Decision latency | 12.9 ms p50 · 15.5 ms p95 · 19.7 ms p99 | 200 sequential `authorise()` calls (`06_tests_and_metrics`) |
-| …of which Lakebase round trip / scoring / decision write | 6.0 ms / 0.6 ms / 3.0 ms (p50) | same run |
+| …of which Lakebase lookup / scoring / decision write (two Lakebase calls) | 6.0 ms / 0.6 ms / 3.0 ms (p50) | same run |
 | Fraud dollars stopped at the swipe | 84% ($3,854 of $4,596), 23 of 50 frauds | hot-path decisions on demo batch 4 against its planted labels |
 | Frauds flagged after the stream's re-score | 34 of 50 | same batch |
 | Genuine swipes falsely declined | 0.10% (1.64% sent to step-up) | re-scores of all genuine events |
