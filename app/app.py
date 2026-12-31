@@ -28,7 +28,7 @@ def connection():
                        credentials_provider=lambda: cfg.authenticate)
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=5, show_spinner=False)
 def query(statement: str, params: tuple = ()) -> pd.DataFrame:
     with connection().cursor() as cur:
         cur.execute(statement, list(params))
@@ -52,14 +52,19 @@ def show(title: str, statement: str, params: tuple = (), note: str = ""):
         return pd.DataFrame()
 
 
-st.title("BricksterBank fraud console")
-st.caption(f"Read-only. Delta: `{LAKEHOUSE}` · Lakebase: `{LAKEBASE}` (via Unity Catalog) · refreshes every 30 s")
+head, button = st.columns([5, 1])
+head.title("BricksterBank fraud console")
+if button.button("Refresh", type="primary"):
+    query.clear()          # drop cached results; every section re-reads now
+    st.rerun()
+st.caption(f"Read-only. Delta: `{LAKEHOUSE}` · Lakebase: `{LAKEBASE}` (via Unity Catalog) · "
+           f"Live decisions update every 5 s; press Refresh for everything · loaded {pd.Timestamp.now(tz="UTC"):%H:%M:%S} UTC")
 if not WAREHOUSE_ID:
     st.error("DATABRICKS_WAREHOUSE_ID is not set: add a SQL warehouse resource named 'sql-warehouse' to the app.")
     st.stop()
 
-overview, decisions, card, queue, health = st.tabs(
-    ["Overview", "Live decisions", "Card lookup", "Review queue", "Pipeline health"])
+overview, decisions, approved, stepped_up, declined, card, queue, health = st.tabs(
+    ["Overview", "Live decisions", "Approved", "Step-up", "Declined", "Card lookup", "Review queue", "Pipeline health"])
 
 with overview:
     try:
@@ -79,7 +84,9 @@ with overview:
     show("Impact on genuine customers", f"SELECT * FROM {LAKEHOUSE}.gold.fraud_genuine_impact",
          note="Policy declines (inactive cards) are shown apart from false declines.")
 
-with decisions:
+@st.fragment(run_every=5)
+def live_decisions():
+    st.caption(f"as of {pd.Timestamp.now(tz="UTC"):%H:%M:%S} UTC")
     show("Latest decisions: at the swipe (Lakebase) next to the stream's re-score (Delta)", f"""
         SELECT a.txn_id, a.decided_at, a.decision AS at_swipe, a.score AS swipe_score,
                array_join(a.reasons, ', ') AS swipe_reasons,
@@ -89,12 +96,28 @@ with decisions:
         LEFT JOIN {LAKEHOUSE}.fraud.transaction_scores s USING (txn_id)
         LEFT JOIN {LAKEHOUSE}.fraud.review_flags f USING (txn_id)
         ORDER BY a.decided_at DESC LIMIT 50""",
-         note="One query across both catalogs: the decision record in Lakebase, the re-score in Delta.")
+         note="One query across both catalogs: the decision record in Lakebase, the re-score in Delta. "
+              "The re-score fills in once the stream has run.")
     show("Decisions in the last hour", f"""
         SELECT decision, count(*) AS decisions, round(avg(score), 1) AS avg_score
         FROM {LAKEBASE}.public.auth_decisions
         WHERE decided_at > current_timestamp() - INTERVAL 1 HOUR
         GROUP BY decision ORDER BY decisions DESC""")
+
+
+with decisions:
+    live_decisions()
+
+for tab, decision, label in ((approved, "approve", "approved"), (stepped_up, "step_up", "sent to step-up"),
+                             (declined, "decline", "declined")):
+    with tab:
+        show(f"Latest swipes {label} at the swipe", f"""
+            SELECT txn_id, card_token, decided_at, round(score, 1) AS score,
+                   array_join(reasons, ', ') AS reasons, model_version
+            FROM {LAKEBASE}.public.auth_decisions
+            WHERE decision = ?
+            ORDER BY decided_at DESC LIMIT 200""", (decision,),
+             note="One table in Lakebase, filtered by decision: no copies to keep in sync.")
 
 with card:
     try:
