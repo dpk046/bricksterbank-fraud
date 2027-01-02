@@ -149,7 +149,7 @@ class HotPath:
                     "card_status": row["card_status"],
                     "avg_spend_30d": row["avg_spend_30d"],
                     "risk_tier": row["risk_tier"],
-                    "txn_count_10m": row["txn_count_10m"] or 0,
+                    "txn_count_10m": (row["txn_count_10m"] or 0) + 1,   # + this swipe; the stream hasn't seen it yet
                     "countries_1h": row["countries_1h"] or 0,
                     "burst_count_60s": row["tap_count"],
                     "last_country": row["prev_country"],
